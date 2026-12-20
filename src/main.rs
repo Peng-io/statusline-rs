@@ -63,14 +63,19 @@ fn render(root: &Value) -> String {
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite() && *v > 0.0)
         .unwrap_or(0.0);
-    // 首选 token 明细，已用量由百分比与窗口大小推算，两者口径必然自洽；
-    // 拿不到窗口大小时退回百分比
+    // 已用量优先取 total_input_tokens（含 cache 读写的当前上下文 token 数）。
+    // 2.1.336 起 used_percentage 按 auto-compact 窗口计算，而 context_window_size
+    // 仍是模型完整窗口，两者不同时按百分比换算会高报；取不到时退回百分比换算
     let window_size = at(root, &["context_window", "context_window_size"])
         .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)
         .unwrap_or(0.0);
+    let total_input = at(root, &["context_window", "total_input_tokens"])
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v >= 0.0);
+    let used = total_input.unwrap_or(window_size * pct / 100.0);
     let ctx_text = if window_size > 0.0 {
-        let used = (window_size * pct / 100.0) as u64;
-        format!("{}/{}", fmt_k(used), fmt_k(window_size as u64))
+        format!("{}/{}", fmt_k(used as u64), fmt_k(window_size as u64))
     } else {
         format!("{}%", pct as i64)
     };
@@ -78,7 +83,12 @@ fn render(root: &Value) -> String {
     // 按 Claude 标准的 200k 窗口定的，对 1M 窗口的模型只相当于两成占用，会误报。
     // ⚠ 是宽字符，尾部多带一个空格（加上 join 的分隔符共两个），免得和后面的
     // 增删行数贴在一起
-    let over_mark = if pct >= 50.0 { " ⚠ " } else { "" };
+    let over_half = if window_size > 0.0 {
+        used >= window_size / 2.0
+    } else {
+        pct >= 50.0
+    };
+    let over_mark = if over_half { " ⚠ " } else { "" };
 
     let dirs_display = match added_dirs(root) {
         Some(dirs) => format!("{BOLD}{YELLOW} 📂 {dirs}{RESET}"),
